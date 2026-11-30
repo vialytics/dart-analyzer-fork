@@ -3,6 +3,7 @@
 // BSD-style license that can be found in the LICENSE file.
 
 import 'dart:async';
+import 'dart:isolate' show Isolate;
 
 import 'package:analysis_server_plugin/edit/assist/assist.dart';
 import 'package:analysis_server_plugin/edit/assist/dart_assist_context.dart';
@@ -30,6 +31,8 @@ import 'package:analyzer/src/analysis_rule/rule_context.dart';
 import 'package:analyzer/src/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/src/dart/analysis/analysis_options.dart';
 import 'package:analyzer/src/dart/analysis/byte_store.dart';
+import 'package:analyzer/src/dart/analysis/file_byte_store.dart';
+import 'package:analyzer/file_system/physical_file_system.dart';
 import 'package:analyzer/src/dart/analysis/file_content_cache.dart';
 import 'package:analyzer/src/dart/element/element.dart';
 import 'package:analyzer/src/dart/element/type_system.dart';
@@ -67,10 +70,25 @@ class PluginServer {
 
   final OverlayResourceProvider _resourceProvider;
 
-  late final ByteStore _byteStore = MemoryCachingByteStore(
+  ByteStore _byteStore = MemoryCachingByteStore(
     NullByteStore(),
     1024 * 1024 * 256,
   );
+
+  // ponytail: CL 574481 without flush(); analyzer 12.1 FileByteStore has none,
+  // so writes still pending at shutdown are lost and land on the next run.
+  void _useFileByteStore(String byteStorePath) {
+    if (byteStorePath.isEmpty) return;
+    if (_resourceProvider.baseProvider is! PhysicalResourceProvider) return;
+    if (_contextCollection != null) return;
+    _byteStore = MemoryCachingByteStore(
+      FileByteStore(
+        byteStorePath,
+        tempNameSuffix: 'plugin-${Isolate.current.hashCode}',
+      ),
+      1024 * 1024 * 256,
+    );
+  }
 
   AnalysisContextCollectionImpl? _contextCollection;
 
@@ -280,6 +298,7 @@ class PluginServer {
     // TODO(srawlins): It seems improper for _this_ method to be the point where
     // the SDK path is configured...
     _sdkPath = parameters.sdkPath;
+    _useFileByteStore(parameters.byteStorePath);
     return protocol.PluginVersionCheckResult(true, 'Plugin Server', '0.0.1', [
       '*.dart',
     ]);
